@@ -8,23 +8,34 @@ from src.errors import Problem
 from src.models import reviews, runs
 
 
-def publication(run_id):
+def publication(run_id, version=None):
+    """The released handoff, tied to the exact receipt that approved it."""
     with pool.connection() as conn:
         run = runs.retrieve(conn, run_id)
         if run is None:
             raise Problem(404, "run_missing", "Run was not found.")
-        review = reviews.retrieve(conn, run_id)
-    if review is None or review["verdict"] != Verdict.APPROVE:
+        receipt = (reviews.receipt(conn, run_id, version) if version is not None
+                   else reviews.latest_receipt(conn, run_id))
+    if receipt is None or receipt["verdict"] != Verdict.APPROVE:
         raise Problem(409, "release_not_approved", "Publication requires reviewer approval.")
+    report = receipt["report"]
     return {
         "release_id": run_id,
         "resource": RESOURCE,
         "dataset_id": run["dataset_id"],
-        "dataset_sha256": run["report"]["dataset_sha256"],
-        "handoff": run["report"]["handoff"],
-        "diagnostics": run["report"]["diagnostics"],
-        "artifact": run["report"]["artifact"],
-        "review": review,
+        "dataset_sha256": receipt["dataset_sha256"],
+        "report_sha256": receipt["report_sha256"],
+        "receipt_version": receipt["version"],
+        "review": {
+            "run_id": receipt["run_id"], "version": receipt["version"],
+            "reviewer": receipt["reviewer"], "verdict": receipt["verdict"],
+            "note": receipt["note"], "resolution": receipt["resolution"],
+            "created_at": receipt["created_at"],
+        },
+        "reference": report["reference"],
+        "handoff": report["handoff"],
+        "diagnostics": report["diagnostics"],
+        "artifact": report["artifact"],
     }
 
 
@@ -43,9 +54,9 @@ def render_csv(release):
     return buffer.getvalue()
 
 
-def artifact_slice(run_id, mode, limit, offset):
+def artifact_slice(run_id, mode, limit, offset, version=None):
     """Read a release's lineage and matching rows in their published order."""
-    release = publication(run_id)
+    release = publication(run_id, version)
     artifact = release["artifact"]
     rows = artifact["records"]
     if mode == "review":
@@ -57,11 +68,15 @@ def artifact_slice(run_id, mode, limit, offset):
 
 def view_metadata(release, total, offset):
     return {"run_id": release["release_id"], "dataset_sha256": release["dataset_sha256"],
+            "report_sha256": release["report_sha256"],
+            "receipt_version": release["receipt_version"],
+            "resolution": release["review"]["resolution"],
             "action": release["handoff"]["action"], "total": total, "offset": offset}
 
-def workflow_view(run_id, mode, limit, offset, selecting):
+
+def workflow_view(run_id, mode, limit, offset, selecting, version=None):
     """Summarize detected patterns and return the requested inspection slice."""
-    release, _, rows, page = artifact_slice(run_id, mode, limit, offset)
+    release, _, rows, page = artifact_slice(run_id, mode, limit, offset, version)
     if selecting and selecting != PRIMARY_OUTPUT:
         raise Problem(422, "invalid_pattern_field", "Use this workflow's primary pattern or score.")
     all_records = release["artifact"]["records"]

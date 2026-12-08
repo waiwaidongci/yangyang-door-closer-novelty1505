@@ -6,9 +6,10 @@
 
 ```text
 ├── backend/                   构建 FastAPI 服务和后台计算进程
-│   ├── migrations/            PostgreSQL 建表脚本，定义用户、数据集、计算任务和审核记录
+│   ├── migrations/            PostgreSQL 建表脚本，定义用户、数据集、计算任务、审核回执和参考更正
 │   ├── scripts/               装载演示账号和样本数据
 │   │   └── seed_demo.py       创建演示用户并导入本项目的样本批次
+│   ├── tests/                 参考件复核的领域、接口与并发回读测试
 │   ├── src/                   API 和后台任务共用的 Python 源码
 │   │   ├── app.py             FastAPI 应用入口，挂载路由和中间件
 │   │   ├── worker.py          后台进程入口，领取并执行队列中的计算任务
@@ -48,12 +49,23 @@ curl --fail http://127.0.0.1:18268/api/workflow
 ## 按班次交接
 
 1. 分析员在 08:30 从 `POST /api/auth/login` 获得令牌。
-2. 值班员通过 `GET /api/closer-bench` 定位 `closer-spring-R9.csv`。自有批次通过 `POST /api/closer-bench` 以名称和 JSON 行导入。CSV 文件通过 `POST /api/closer-bench/csv?name=<文件名>` 上传，请求类型为 `text/csv`。
+2. 值班员通过 `GET /api/closer-bench` 定位 `closer-spring-R9.csv`。自有批次通过 `POST /api/closer-bench` 以名称和 JSON 行导入。CSV 文件通过 `POST /api/closer-bench/csv?name=<文件名>` 上传，请求类型为 `text/csv`。批次身份按台架读数内容计算，封签编号和导入顺序不参与；换封签或乱序重录会解析到同一批次，已有运行继续读取原来的观测。
 3. 通过 `POST /api/runs` 提交 `dataset_id` 及可选 `parameters`。重复请求复用 `Idempotency-Key`。
 4. 运行从 `queued` 进入 `running`，最终保存 `succeeded` 或 `failed`。使用 `GET /api/runs/{id}` 获取结果。通过 `GET /api/runs/{id}/triage` 分页取得待复核项。
-5. 审核员检查 单类支持向量机 指标 `reference_acceptance`。门槛为 ≥ 0.7，低质量输出只能拒绝。
-6. 审核员向 `PUT /api/runs/{id}/review` 写入 `approve` 或 `reject` 及说明。
-7. 下游从 `GET /api/runs/{id}/release` 取带输入 SHA-256 的发布清单，并从同前缀的 `release.csv` 获取观测级或特征级交付。
+5. 审核员检查 单类支持向量机 指标 `reference_acceptance`。门槛为 ≥ 0.7，低质量输出只能拒绝。对照件按台架读数内容的 SHA-256 选取，不按行号或编号，所以换封签、乱序重录后仍是同一组对照件、同一条结论和同一组原读数。`GET /api/runs/{id}/reference` 回读对照件、原读数、更正与选定方案。
+6. 审核员向 `PUT /api/runs/{id}/review` 写入 `approve` 或 `reject` 及说明，得到一份带版本号的回执；回执快照当次报告（对照件集合、每件原读数、门槛值）与所选方案。
+7. 下游从 `GET /api/runs/{id}/release` 取带输入 SHA-256 的发布清单，并从同前缀的 `release.csv` 获取观测级或特征级交付。`version=<回执版本>` 可回读历史上任一已发回执对应的发布清单。
+
+## 参考件复核
+
+对照件晚到更正时，用 `POST /api/runs/{id}/reference/corrections` 记录（`reason` 为 `not_commissioned` 表示判为未完成标定并从批次移除，`measurement_wrong` 表示读数有误并按到货件重算）。已完成的运行会重新排队计算，旧回执保持可读。`PUT /api/runs/{id}/reference/resolution` 在两种方案中选定：
+
+| 方案 | 效果 |
+|---|---|
+| `preserve_members`（默认） | 保留原成员关系，只减少受影响的对照人数 |
+| `substitute` | 补入同批新件，保持原对照名额但可能换掉成员 |
+
+回执的 `resolution` / `resolution_label` 字段记录所选项；`GET /api/runs/{id}/review/receipts` 返回全部版本，`GET /api/runs/{id}/review?version=N` 回读某一版。回执不可改：重审只会追加更高版本并指向 `supersedes`。若报告中的对照件缺读数或缺成员，复核返回 `409 reference_incomplete`，不会留下残缺回执。
 
 登录请求样例
 
@@ -67,7 +79,7 @@ curl --fail http://127.0.0.1:18268/api/auth/login \
 
 ## 下游接口
 
-批准后可从 `GET /api/runs/{id}/release/pattern-catalog` 获取群组与异常分数目录。下游可按 `mode=all|routine|review` 筛选，并以 `limit` 和 `offset` 分页。每次分页都返回发布批次 SHA-256。
+批准后可从 `GET /api/runs/{id}/release/pattern-catalog` 获取群组与异常分数目录。下游可按 `mode=all|routine|review` 筛选，并以 `limit` 和 `offset` 分页。每次分页都返回发布批次 SHA-256、报告 SHA-256、回执版本和所选复核方案。
 
 ## 观测与算法
 
@@ -90,5 +102,7 @@ curl --fail http://127.0.0.1:18268/api/auth/login \
 - `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。
 
 本地开发可在宿主机运行 Python 3.11。安装 `backend/requirements.txt` 并设置 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET` 后，在 `backend/` 执行 `uvicorn src.app:app` 及 `python -m src.worker`。也可以直接通过 Compose 验证完整工作流。
+
+参考件复核测试在 `backend/tests/`：领域用例无需数据库；接口与并发用例需要可用的 `DATABASE_URL` 与 `REDIS_URL`（含 `SEED_DEMO=true`、`DEMO_PASSWORD`）。安装 `backend/requirements-dev.txt` 后在 `backend/` 执行 `python -m pytest tests`。并发用例以 28 路回读 6 轮取样，断言 P95 ≤ 300 ms。
 
 License: MIT

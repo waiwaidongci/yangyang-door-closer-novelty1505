@@ -63,3 +63,4 @@ def finish(conn, run_id, claim_token, report, failure):
         lease_until=NULL, claim_token=NULL WHERE id=%s AND claim_token=%s AND state='running' RETURNING id""",
         (state, payload, failure, run_id, claim_token),
     ).fetchone()
+

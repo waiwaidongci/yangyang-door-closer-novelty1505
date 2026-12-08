@@ -6,19 +6,30 @@ from fastapi.responses import Response
 
 from src.enums import Role
 from src.principal import current_user, require
-from src.schemas.reviews import ReviewInput, ReviewItem
+from src.schemas.reviews import ReviewInput, ReviewReceipt
 from src.services import exports, reviews, triage
 
 
 router = APIRouter(prefix="/runs/{run_id}", tags=["Review and handoff"])
 
 
-@router.get("/review", response_model=ReviewItem)
-def read_review(run_id: UUID, _user=Depends(current_user)):
-    return reviews.read(run_id)
+@router.get("/review", response_model=ReviewReceipt)
+def read_review(
+    run_id: UUID,
+    version: Annotated[int | None, Query(ge=1)] = None,
+    _user=Depends(current_user),
+):
+    """Latest receipt, or an earlier numbered one, verbatim as issued."""
+    return reviews.read(run_id, version)
 
 
-@router.put("/review", response_model=ReviewItem)
+@router.get("/review/receipts", response_model=list[ReviewReceipt])
+def receipt_history(run_id: UUID, _user=Depends(current_user)):
+    """Every receipt ever issued for this run, newest first."""
+    return reviews.history(run_id)
+
+
+@router.put("/review", response_model=ReviewReceipt)
 def submit_review(run_id: UUID, data: ReviewInput, user=Depends(require(Role.REVIEWER))):
     return reviews.decide(run_id, user["id"], data)
 
@@ -34,13 +45,21 @@ def list_triage(
 
 
 @router.get("/release")
-def release(run_id: UUID, _user=Depends(current_user)):
-    return exports.publication(run_id)
+def release(
+    run_id: UUID,
+    version: Annotated[int | None, Query(ge=1)] = None,
+    _user=Depends(current_user),
+):
+    return exports.publication(run_id, version)
 
 
 @router.get("/release.csv", response_class=Response)
-def download(run_id: UUID, _user=Depends(current_user)):
-    release = exports.publication(run_id)
+def download(
+    run_id: UUID,
+    version: Annotated[int | None, Query(ge=1)] = None,
+    _user=Depends(current_user),
+):
+    release = exports.publication(run_id, version)
     return Response(
         exports.render_csv(release), media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{release["resource"]}-{run_id}.csv"'},
@@ -54,7 +73,8 @@ def workflow_view(
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
     offset: Annotated[int, Query(ge=0)] = 0,
     fields: Annotated[str | None, Query(max_length=280)] = None,
+    version: Annotated[int | None, Query(ge=1)] = None,
     _user=Depends(current_user),
 ):
     """Select a page from the approved business handoff."""
-    return exports.workflow_view(run_id, mode, limit, offset, fields)
+    return exports.workflow_view(run_id, mode, limit, offset, fields, version)

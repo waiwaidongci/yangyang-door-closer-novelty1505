@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Query
 
 from src.cache import client
 from src.database import pool
-from src.domain import contract, decision
+from src.domain import algorithm, contract, decision
 from src.enums import Role
 from src.models import audit
 from src.principal import require
@@ -30,6 +30,14 @@ def workflow():
         "observation": contract.Observation.model_json_schema(),
         "parameters": contract.Parameters.model_json_schema(),
         "handoff_rule": decision.RULE,
+        "reference_review": {
+            "selection": "content-addressed holdout (SHA-256 of bench readings)",
+            "correction_reasons": ["not_commissioned", "measurement_wrong"],
+            "resolutions": [
+                {"value": value, "label": algorithm.RESOLUTION_LABELS[value]}
+                for value in algorithm.RESOLUTIONS
+            ],
+        },
     }
 
 
